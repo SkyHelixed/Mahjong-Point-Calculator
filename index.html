@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mahjong Scorer</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f1e8;--fg:#1d2a22;--card:#fff;--line:#d8d2c0;--ok:#1f7a4d;--warn:#b25b00;--bad:#b3261e;--btn:#e7e2d2}
+@media (prefers-color-scheme:dark){:root{--bg:#14201a;--fg:#e8efe9;--card:#1d2c24;--line:#2f4439;--ok:#4cc38a;--warn:#f0a050;--bad:#ff7b72;--btn:#2a3d33}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif;padding:max(10px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+.app{display:grid;gap:12px;max-width:1100px;margin:0 auto}
+@media (min-width:860px){.app{grid-template-columns:1fr 1fr;align-items:start}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+select,button.ctl,label.tog{font:inherit;color:inherit;background:var(--btn);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+label.tog{display:flex;gap:6px;align-items:center}
+button.ctl{cursor:pointer}button.primary{background:var(--ok);color:#fff;border-color:var(--ok);font-weight:600;flex:1}
+button:disabled{opacity:.5;cursor:wait}
+#status{font-size:13px;opacity:.75;margin:0 0 8px}
+.strip{display:flex;align-items:flex-end;gap:1px;overflow-x:auto;padding-bottom:4px;min-height:50px}
+.strip .gap{width:10px;flex:none}
+button.tile{padding:0;border:0;background:none;cursor:pointer;flex:none;line-height:0;border-radius:5px}
+button.tile:active{filter:brightness(.7)}
+.pad{display:grid;grid-template-columns:repeat(9,1fr);gap:3px;max-width:520px;margin:0 auto}
+.pad img,.pad button{width:100%}
+.hand img{width:clamp(22px,5.6vw,38px);height:auto;display:block}
+.res img{width:clamp(18px,4.4vw,28px);height:auto;display:block}
+img{aspect-ratio:3/4}
+.comp{border-top:1px solid var(--line);padding:8px 0}
+.comp:first-child{border-top:0}
+.head{font-weight:700;margin-bottom:4px}.valid{color:var(--ok)}.below{color:var(--warn)}.wait{font-weight:400;opacity:.7}
+.fans{margin:6px 0 0;padding:0;list-style:none;font-size:14px}
+.err{color:var(--bad)}.warnmsg{color:var(--warn)}
+.info{font-size:13px;opacity:.75;margin:2px 0 6px}
+</style>
+</head>
+<body>
+<main class="app">
+  <section class="card">
+    <p id="status">Starting…</p>
+    <div class="row">
+      <select id="mode" aria-label="Input mode"><option>Tile</option><option>Chow</option><option>Pung</option><option>Kong</option><option>Concealed Kong</option></select>
+      <select id="prev" aria-label="Round wind"><option value="0">Round: E</option><option value="1">Round: S</option><option value="2">Round: W</option><option value="3">Round: N</option></select>
+      <select id="seat" aria-label="Seat wind"><option value="0">Seat: E</option><option value="1">Seat: S</option><option value="2">Seat: W</option><option value="3">Seat: N</option></select>
+      <select id="flowers" aria-label="Flowers"></select>
+    </div>
+    <div class="row">
+      <label class="tog"><input type="checkbox" id="self_draw"> Self-drawn</label>
+      <label class="tog"><input type="checkbox" id="last"> Last tile</label>
+      <label class="tog"><input type="checkbox" id="kong_win"> Kong win</label>
+      <label class="tog"><input type="checkbox" id="final"> 4th tile</label>
+    </div>
+    <div class="info" id="info"></div>
+    <div class="strip hand" id="hand"></div>
+    <div class="pad" id="pad"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="ctl" id="clear">Clear</button>
+      <button class="ctl primary" id="calc" disabled>Calculate</button>
+    </div>
+  </section>
+  <section class="card res" id="out"><p class="info">Enter a hand and press Calculate.</p></section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script>
+"use strict";
+const NAMES = [..."mps"].flatMap(s => [1,2,3,4,5,6,7,8,9].map(n => n + s)).concat([..."ESWNFCP"]);
+const KIND = {Chow: ["C", false], Pung: ["P", false], Kong: ["K", false], "Concealed Kong": ["K", true]};
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+const tileImg = t => { const i = new Image(); i.src = `tiles/${NAMES[t]}.png`; i.alt = NAMES[t]; i.draggable = false; return i; };
+const tilesOf = m => m.kind === "C" ? [m.tile, m.tile + 1, m.tile + 2] : Array(m.kind === "K" ? 4 : 3).fill(m.tile);
+const state = {tiles: [], melds: []};
+let run = null;
+
+for (let i = 0; i <= 8; i++) $("flowers").add(new Option("Flowers: " + i, i));
+
+function tileButton(t, onTap) {
+  const b = el("button", "tile"); b.type = "button"; b.setAttribute("aria-label", NAMES[t]);
+  b.append(tileImg(t)); b.onclick = onTap; return b;
+}
+function strip(groups, taps) {  // groups: arrays of tiles; taps: optional per-tile callbacks
+  const box = document.createDocumentFragment();
+  groups.forEach((g, gi) => {
+    if (gi) box.append(el("span", "gap"));
+    g.forEach((t, ti) => box.append(taps ? tileButton(t, taps[gi][ti]) : tileImg(t)));
+  });
+  return box;
+}
+
+function refresh() {
+  const need = 14 - 3 * state.melds.length;
+  $("info").textContent = `Hand ${state.tiles.length}/${need} - tap a tile to remove it; the last tile is the winning tile`;
+  const groups = [], taps = [];
+  state.melds.forEach((m, mi) => { const ts = tilesOf(m); groups.push(ts); taps.push(ts.map(() => () => { state.melds.splice(mi, 1); refresh(); })); });
+  const body = state.tiles.slice(0, -1);
+  if (body.length) { groups.push(body); taps.push(body.map((_, i) => () => { state.tiles.splice(i, 1); refresh(); })); }
+  if (state.tiles.length) { groups.push(state.tiles.slice(-1)); taps.push([() => { state.tiles.pop(); refresh(); }]); }
+  const h = $("hand"); h.replaceChildren(strip(groups, taps));
+}
+
+function tap(t) {
+  const mode = $("mode").value;
+  if (mode === "Tile") state.tiles.push(t);
+  else if (state.melds.length < 4 && !(mode === "Chow" && (t >= 27 || t % 9 > 6))) {
+    const [kind, concealed] = KIND[mode]; state.melds.push({kind, tile: t, concealed});
+  }
+  refresh();
+}
+NAMES.forEach((_, t) => $("pad").append(tileButton(t, () => tap(t))));
+
+function show(out) {
+  const box = $("out"); box.replaceChildren();
+  if (out.error) { box.append(el("p", "err", out.error)); return; }
+  if (!out.results.length) {
+    box.append(el("p", "warnmsg", "Not a winning hand. These tiles don't form four sets and a pair (or a special hand such as seven pairs). Check the tiles, especially the last one - it is treated as the winning tile."));
+    return;
+  }
+  for (const r of out.results) {
+    const c = el("div", "comp");
+    const head = el("div", "head", `${r.total} pts `);
+    head.append(el("span", r.valid ? "valid" : "below", r.valid ? "valid (>= 8)" : "below 8"));
+    if (r.wait) head.append(el("span", "wait", `  wait: ${r.wait}`));
+    const row = el("div", "strip"); row.append(strip(r.groups));
+    const ul = el("ul", "fans");
+    for (const [n, p, k] of r.fans) ul.append(el("li", "", `${n}${k > 1 ? " x" + k : ""}: ${p * k}`));
+    c.append(head, row, ul); box.append(c);
+  }
+}
+
+function calculate() {
+  if (!run) return;
+  const payload = {tiles: state.tiles, melds: state.melds.map(m => [m.kind, m.tile, m.concealed]),
+    self_draw: $("self_draw").checked, last: $("last").checked, kong_win: $("kong_win").checked, final: $("final").checked,
+    prev: 27 + +$("prev").value, seat: 27 + +$("seat").value, flowers: +$("flowers").value};
+  try { show(JSON.parse(run(JSON.stringify(payload)))); }
+  catch (e) { show({error: `Could not score this hand (${e.message}).`}); }
+}
+$("calc").onclick = calculate;
+$("clear").onclick = () => { state.tiles = []; state.melds = []; $("out").replaceChildren(el("p", "info", "Enter a hand and press Calculate.")); refresh(); };
+refresh();
+
+(async () => {  // load the scoring engine (mahjong_core.py) into the browser with Pyodide
+  try {
+    $("status").textContent = "Loading the scoring engine (first visit downloads about 10 MB)…";
+    const py = await loadPyodide();
+    for (const f of ["mahjong_core.py", "web_api.py"]) {
+      const r = await fetch(f); if (!r.ok) throw new Error(`${f}: HTTP ${r.status}`);
+      py.FS.writeFile("/home/pyodide/" + f, await r.text());
+    }
+    py.runPython("import sys; sys.path.insert(0, '/home/pyodide')");
+    run = py.pyimport("web_api").run;
+    $("status").textContent = "Ready - runs entirely in your browser.";
+    $("calc").disabled = false;
+  } catch (e) { $("status").textContent = "Could not load the scoring engine: " + e.message; $("status").className = "err"; }
+})();
+</script>
+</body>
+</html>
